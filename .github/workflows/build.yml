@@ -1,0 +1,58 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches:
+      - "**"
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - "**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: dellg3-gpu-temp-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build Dell G3 GPU Monitor
+    runs-on: windows-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Validate Python syntax
+        run: python -m py_compile app.py
+
+      - name: Build EXE
+        run: python -m PyInstaller --clean --noconfirm --onefile --windowed --name DellG3_GPU_Temp app.py
+
+      - name: Upload EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DellG3_GPU_Temp-windows
+          path: dist/DellG3_GPU_Temp.exe
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Attach EXE to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/DellG3_GPU_Temp.exe
+          generate_release_notes: true
