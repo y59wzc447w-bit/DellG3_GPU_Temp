@@ -1,11 +1,14 @@
 import csv
 import ctypes
+import logging
+import os
 import math
 import re
 import shutil
 import subprocess
 import time
 import tkinter as tk
+import tkinter.font as tkfont
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageTk
@@ -15,6 +18,18 @@ W, H, SS = 460, 470, 2
 KEY = "#ff00ff"
 REFRESH_MS = 2500
 FRAME_MS = 33
+
+# Keep diagnostics available even in a --windowed PyInstaller build.
+try:
+    _log_dir = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "DellG3_GPU_Temp"
+    _log_dir.mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(
+        filename=str(_log_dir / "app.log"),
+        level=logging.ERROR,
+        format="%(asctime)s %(levelname)s %(message)s",
+    )
+except OSError:
+    logging.basicConfig(level=logging.ERROR)
 
 
 try:
@@ -44,32 +59,75 @@ def smi(exe, *args):
 
 
 def read_gpu():
+    # Always have a safe fallback, including when nvidia-smi returns no rows.
+    name = "NVIDIA GPU"
     exe = find_smi()
     if not exe:
-        return None, "NVIDIA GPU", "Не найден nvidia-smi"
+        return None, name, "Не найден nvidia-smi"
+
     try:
-        result = smi(exe, "--query-gpu=name,temperature.gpu",
-                     "--format=csv,noheader,nounits")
-        if result.returncode == 0:
-            for row in csv.reader(result.stdout.splitlines(), skipinitialspace=True):
-                if not row:
-                    continue
-                name = row[0].strip() or "NVIDIA GPU"
-                raw = row[-1].strip() if len(row) > 1 else ""
-                match = re.fullmatch(r"(\d{1,3})(?:\s*°?\s*C)?", raw, re.I)
-                if match and 0 <= int(match.group(1)) <= 120:
-                    return int(match.group(1)), name, "Обновление каждые 2,5 секунды"
-                detail = smi(exe, "-q", "-d", "TEMPERATURE")
-                match = re.search(r"GPU Current Temp\s*:\s*(\d{1,3})\s*C",
-                                  detail.stdout, re.I)
-                if match and 0 <= int(match.group(1)) <= 120:
-                    return int(match.group(1)), name, "Обновление каждые 2,5 секунды"
-                return None, name, "Драйвер NVIDIA не отдаёт показания датчика"
-        return None, "NVIDIA GPU", "Ошибка опроса NVIDIA"
+        result = smi(
+            exe,
+            "--query-gpu=name,temperature.gpu",
+            "--format=csv,noheader,nounits",
+        )
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout or "").strip()
+            logging.error("nvidia-smi query failed (code %s): %s",
+                          result.returncode, detail[:500])
+            return None, name, "Ошибка опроса NVIDIA"
+
+        output = result.stdout or ""
+        rows_found = False
+        for row in csv.reader(output.splitlines(), skipinitialspace=True):
+            if not row:
+                continue
+            rows_found = True
+            name = row[0].strip() or name
+            raw = row[-1].strip() if len(row) > 1 else ""
+            match = re.fullmatch(r"(\d{1,3})(?:\s*°?\s*C)?", raw, re.I)
+            if match:
+                value = int(match.group(1))
+                if 0 <= value <= 120:
+                    return value, name, "Обновление каждые 2,5 секунды"
+
+            # Some driver versions return N/A for CSV queries. Try verbose output.
+            detail = smi(exe, "-q", "-d", "TEMPERATURE")
+            detail_output = detail.stdout or ""
+            temp_match = re.search(
+                r"GPU Current Temp\s*:\s*(\d{1,3})\s*C",
+                detail_output,
+                re.I,
+            )
+            if temp_match:
+                value = int(temp_match.group(1))
+                if 0 <= value <= 120:
+                    return value, name, "Обновление каждые 2,5 секунды"
+
+            if detail.returncode != 0:
+                logging.error("nvidia-smi temperature detail failed: %s",
+                              (detail.stderr or "")[:500])
+            return None, name, "Драйвер NVIDIA не отдаёт показания датчика"
+
+        if not rows_found:
+            logging.warning("nvidia-smi returned an empty GPU query response")
+            return None, name, "nvidia-smi вернул пустой ответ"
+
+        return None, name, "Температура GPU не распознана"
+
     except subprocess.TimeoutExpired:
-        return None, "NVIDIA GPU", "Тайм-аут опроса видеокарты"
-    except OSError as exc:
-        return None, "NVIDIA GPU", str(exc)[:60]
+        logging.exception("nvidia-smi timed out")
+        return None, name, "Тайм-аут опроса видеокарты"
+    except OSError:
+        logging.exception("Could not execute nvidia-smi")
+        return None, name, "Не удалось запустить nvidia-smi"
+    except (csv.Error, ValueError, IndexError, TypeError):
+        logging.exception("Could not parse nvidia-smi response")
+        return None, name, "Не удалось разобрать ответ NVIDIA"
+    except Exception:
+        # Keep the desktop overlay alive if a future driver changes its output.
+        logging.exception("Unexpected error while reading GPU telemetry")
+        return None, name, "Неожиданная ошибка чтения GPU"
 
 
 def rgb(value):
@@ -205,7 +263,9 @@ class Laptop3D:
             diffuse=abs(sum(n[i]*light[i] for i in range(3)))/math.sqrt(sum(q*q for q in light))
             fill=shade(color,.74+.34*diffuse)
             ordered.append((depth,[(p[0],p[1]) for p in transformed],fill,outline,width))
-        ordered.sort(key=lambda q:q[0])
+        # Positive depth points toward the camera. Draw smaller (farther)
+        # depth values first, then paint nearer faces over them.
+        ordered.sort(key=lambda q: q[0])
         for _,points,fill,outline,width in ordered:
             xy=[(int(x),int(y)) for x,y in points]
             draw.polygon(xy,fill=fill)
@@ -250,21 +310,32 @@ class GPUOverlay:
         self.canvas=tk.Canvas(self.root,width=W,height=H,bg=KEY,highlightthickness=0,bd=0)
         self.canvas.pack(fill="both",expand=True)
 
+        # Select an installed UI font rather than assuming a localized Windows
+        # installation exposes the exact Segoe UI Semibold family name.
+        available_fonts = {name.casefold(): name for name in tkfont.families(self.root)}
+        ui_family = next(
+            (available_fonts[name] for name in ("segoe ui", "arial") if name in available_fonts),
+            "TkDefaultFont",
+        )
+        self.font_header = tkfont.Font(root=self.root, family=ui_family, size=10, weight="bold")
+        self.font_small = tkfont.Font(root=self.root, family=ui_family, size=8)
+        self.font_temp = tkfont.Font(root=self.root, family=ui_family, size=34, weight="bold")
+
         self.model=Laptop3D()
         self.photo=None
         self.last=time.perf_counter()
         self.drag_mode=self.drag_last=self.window_offset=None
         self.image_id=self.canvas.create_image(0,0,anchor="nw")
         self.canvas.create_text(W/2,19,text="DELL G3 3590",
-            font=("Segoe UI Semibold",10),fill="#e1edfa")
+            font=self.font_header,fill="#e1edfa")
         self.canvas.create_text(W/2,37,text="GPU TEMPERATURE",
-            font=("Segoe UI",8),fill="#91a9c2")
+            font=self.font_small,fill="#91a9c2")
         self.temp_id=self.canvas.create_text(W/2,72,text="N/A",
-            font=("Segoe UI",34,"bold"),fill="#ffc46b")
+            font=self.font_temp,fill="#ffc46b")
         self.gpu_id=self.canvas.create_text(W/2,108,text="Поиск видеокарты NVIDIA...",
-            font=("Segoe UI",8),fill="#c2d0df")
+            font=self.font_small,fill="#c2d0df")
         self.status_id=self.canvas.create_text(W/2,126,text="",
-            font=("Segoe UI",8),fill="#ffc46b")
+            font=self.font_small,fill="#ffc46b")
 
         self.menu=tk.Menu(self.root,tearoff=False)
         self.menu.add_command(label="Сбросить угол и масштаб",command=self.reset_view)
@@ -283,8 +354,10 @@ class GPUOverlay:
         self.root.after(FRAME_MS,self.animate)
 
     def render_model(self):
-        self.photo=ImageTk.PhotoImage(self.model.render())
-        self.canvas.itemconfigure(self.image_id,image=self.photo)
+        new_photo = ImageTk.PhotoImage(self.model.render())
+        # Point the canvas at the new Tcl image before releasing the old one.
+        self.canvas.itemconfigure(self.image_id, image=new_photo)
+        self.photo = new_photo
 
     def begin_drag(self,event):
         self.drag_last=(event.x_root,event.y_root)
@@ -330,7 +403,7 @@ class GPUOverlay:
         self.canvas.itemconfigure(self.temp_id,text=value,fill=color)
         self.canvas.itemconfigure(self.gpu_id,text=name[:52])
         self.canvas.itemconfigure(self.status_id,text=status_text)
-        self.root.after(2500,self.refresh)
+        self.root.after(REFRESH_MS,self.refresh)
 
     def animate(self):
         now=time.perf_counter()
