@@ -91,12 +91,12 @@ class Laptop3D:
     def box(self, x1,y1,z1,x2,y2,z2,color):
         a,b,c,d=(x1,y1,z1),(x2,y1,z1),(x2,y2,z1),(x1,y2,z1)
         A,B,C,D=(x1,y1,z2),(x2,y1,z2),(x2,y2,z2),(x1,y2,z2)
-        self.face([a,b,B,A],shade(color,.72))
-        self.face([b,c,C,B],shade(color,.82))
-        self.face([c,d,D,C],shade(color,.66))
-        self.face([d,a,A,D],shade(color,.78))
-        self.face([A,B,C,D],shade(color,1.10))
-        self.face([a,b,c,d],shade(color,.55))
+        self.face([a,b,B,A],color)
+        self.face([b,c,C,B],color)
+        self.face([c,d,D,C],color)
+        self.face([d,a,A,D],color)
+        self.face([A,B,C,D],color)
+        self.face([a,b,c,d],color)
 
     def detail(self,kind,points,value,width=1):
         self.details.append((kind,points,value,width))
