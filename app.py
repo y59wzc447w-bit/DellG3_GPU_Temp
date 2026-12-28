@@ -123,7 +123,7 @@ def read_gpu():
         return None, name, "Не удалось запустить nvidia-smi"
     except (csv.Error, ValueError, IndexError, TypeError):
         logging.exception("Could not parse nvidia-smi response")
-        return None, name, "Не удалось разобрать ответ NVIDIA"
+        return None, name, "Ошибка разбора ответа NVIDIA"
     except Exception:
         # Keep the desktop overlay alive if a future driver changes its output.
         logging.exception("Unexpected error while reading GPU telemetry")
