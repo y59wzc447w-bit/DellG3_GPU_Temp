@@ -13,6 +13,8 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageTk
 TITLE = "Dell G3 3590 GPU Monitor"
 W, H, SS = 460, 470, 2
 KEY = "#ff00ff"
+REFRESH_MS = 2500
+FRAME_MS = 33
 
 
 try:
