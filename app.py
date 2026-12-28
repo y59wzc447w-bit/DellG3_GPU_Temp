@@ -189,7 +189,7 @@ class Laptop3D:
         for i in range(10):
             g=i*4*SS
             sd.ellipse((cx-126*SS-g,cy-7*SS-g*.12,cx+126*SS+g,cy+7*SS+g*.12),
-                       fill=(5,13,24,max(2,18-i*1.6)))
+                       fill=(5,13,24,int(max(2,18-i*1.6))))
         image.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(10*SS)))
 
         bob=math.sin(self.phase)*4
