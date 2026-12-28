@@ -313,9 +313,10 @@ class GPUOverlay:
         # Select an installed UI font rather than assuming a localized Windows
         # installation exposes the exact Segoe UI Semibold family name.
         available_fonts = {name.casefold(): name for name in tkfont.families(self.root)}
+        default_family = tkfont.nametofont("TkDefaultFont").actual("family")
         ui_family = next(
             (available_fonts[name] for name in ("segoe ui", "arial") if name in available_fonts),
-            "TkDefaultFont",
+            default_family,
         )
         self.font_header = tkfont.Font(root=self.root, family=ui_family, size=10, weight="bold")
         self.font_small = tkfont.Font(root=self.root, family=ui_family, size=8)
